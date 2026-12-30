@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <meta name="robots" content="noindex,nofollow" />
+    <title>Serpiente Neón</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="arcade.css" />
+    <script src="arcade.js"></script>
+    <style>
+      .cabinet{ max-width:600px; }
+      @media (min-width:761px) and (min-height:781px){ canvas.board{ aspect-ratio:1/1; max-width:420px; } }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1><span class="t1">SERPIENTE</span> <span class="t2">NEÓN</span></h1>
+      <div class="subtitle">★ Arcade clásico ★</div>
+    </header>
+
+    <div class="cabinet">
+      <div class="board-wrap">
+        <canvas id="board" class="board" width="420" height="420" aria-label="Tablero del juego"></canvas>
+        <div class="overlay show" id="overlay">
+          <div class="big" id="ovTitle">¿LISTO?</div>
+          <div class="msg" id="ovMsg">Come todo lo que puedas y no te muerdas la cola ni choques con la pared.</div>
+          <button class="primary" id="ovBtn">▶ JUGAR</button>
+          <div class="msg blink" style="font-size:17px; color:var(--dim);">o pulsa ENTER</div>
+        </div>
+      </div>
+      <div class="side">
+        <div class="box"><h2>PUNTOS</h2><div class="stat" id="score">0</div></div>
+        <div class="box opcional"><h2>RÉCORD</h2><div class="stat" id="best">0</div></div>
+        <div class="box"><h2>COMIDAS</h2><div class="stat" id="food">0</div></div>
+        <div class="box"><h2>NIVEL</h2><div class="stat" id="level">1</div></div>
+        <div class="actions">
+          <button id="btnPause" type="button">❚❚ PAUSA</button>
+          <button id="btnSound" type="button">♪ SONIDO: SÍ</button>
+          <button id="btnRestart" type="button">↻ REINICIAR</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="touch" aria-label="Controles táctiles">
+      <div class="row"><button id="tUp" type="button"><span class="arr">▲</span>ARRIBA</button></div>
+      <div class="row">
+        <button id="tLeft" type="button"><span class="arr">◀</span>IZQ</button>
+        <button id="tDown" type="button"><span class="arr">▼</span>ABAJO</button>
+        <button id="tRight" type="button"><span class="arr">▶</span>DER</button>
+      </div>
+    </div>
+
+    <p class="help">
+      <b>←</b> <b>→</b> <b>↑</b> <b>↓</b> mover &nbsp;·&nbsp; <b>P</b> pausa &nbsp;·&nbsp;
+      En el celular usa los botones o desliza el dedo sobre el tablero.
+    </p>
+
+    <script>
+      (function(){
+        'use strict';
+        var JUEGO = 'serpiente';
+        var CELDAS = 21, CELDA = 20;            // tablero de 21x21 casillas de 20 px
+        var cv = document.getElementById('board'), cx = cv.getContext('2d');
+        var el = {
+          score: document.getElementById('score'), best: document.getElementById('best'),
+          food: document.getElementById('food'),  level: document.getElementById('level'),
+          overlay: document.getElementById('overlay'), ovTitle: document.getElementById('ovTitle'),
+          ovMsg: document.getElementById('ovMsg'), ovBtn: document.getElementById('ovBtn'),
+          btnPause: document.getElementById('btnPause'), btnSound: document.getElementById('btnSound'),
+          btnRestart: document.getElementById('btnRestart')
+        };
+
+        /* ---------- Sonido ---------- */
+        var actx = null, soundOn = true;
+        function audio(){
+          if(!actx){ var AC = window.AudioContext || window.webkitAudioContext; if(AC) actx = new AC(); }
+          if(actx && actx.state === 'suspended') actx.resume();
+          return actx;
+        }
+        function beep(freq, dur, type, vol, when){
+          if(!soundOn) return;
+          var ac = audio(); if(!ac) return;
+          var t = ac.currentTime + (when || 0);
+          var o = ac.createOscillator(), g = ac.createGain();
+          o.type = type || 'square';
+          o.frequency.setValueAtTime(freq, t);
+          g.gain.setValueAtTime(vol || 0.05, t);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+          o.connect(g); g.connect(ac.destination);
+          o.start(t); o.stop(t + dur + 0.02);
+        }
+        function sComer(){ beep(660, .07, 'square', .05); beep(880, .07, 'square', .05, .06); }
+        function sNivel(){ [440,554,659,880].forEach(function(f,i){ beep(f,.1,'square',.05,i*.07); }); }
+        function sMuerte(){ [392,330,262,196,131].forEach(function(f,i){ beep(f,.16,'triangle',.07,i*.13); }); }
+
+        /* ---------- Estado ---------- */
+        var LLAVE = 'arcade_mejor_serpiente';
+        var cuerpo, dir, sig, fruta, puntos, comidas, nivel, mejor, estado, tictac, acum;
+        try { mejor = parseInt(localStorage.getItem(LLAVE), 10) || 0; } catch(e){ mejor = 0; }
+
+        function nuevo(){
+          var c = (CELDAS - 1) / 2;
+          cuerpo = [{x:c-1,y:c},{x:c-2,y:c},{x:c-3,y:c}];
+          dir = {x:1,y:0}; sig = {x:1,y:0};
+          puntos = 0; comidas = 0; nivel = 1; acum = 0;
+          ponerFruta(); marcador(); dibujar();
+        }
+        function libre(x, y){
+          for(var i = 0; i < cuerpo.length; i++) if(cuerpo[i].x === x && cuerpo[i].y === y) return false;
+          return true;
+        }
+        function ponerFruta(){
+          var opciones = [];
+          for(var y = 0; y < CELDAS; y++) for(var x = 0; x < CELDAS; x++) if(libre(x,y)) opciones.push({x:x,y:y});
+          fruta = opciones.length ? opciones[Math.floor(Math.random() * opciones.length)] : null;
+        }
+        function ritmo(){ return Math.max(60, 150 - (nivel - 1) * 9); }   // milisegundos por paso
+
+        function paso(){
+          dir = sig;
+          var cab = { x: cuerpo[0].x + dir.x, y: cuerpo[0].y + dir.y };
+          if(cab.x < 0 || cab.y < 0 || cab.x >= CELDAS || cab.y >= CELDAS) return morir();
+          for(var i = 0; i < cuerpo.length - 1; i++) if(cuerpo[i].x === cab.x && cuerpo[i].y === cab.y) return morir();
+          cuerpo.unshift(cab);
+          if(fruta && cab.x === fruta.x && cab.y === fruta.y){
+            comidas++; puntos += 10 * nivel; sComer();
+            if(comidas % 5 === 0 && nivel < 20){ nivel++; sNivel(); }
+            ponerFruta();
+          } else {
+            cuerpo.pop();
+          }
+          marcador(); dibujar();
+        }
+        function morir(){
+          estado = 'fin';
+          if(puntos > mejor){ mejor = puntos; try { localStorage.setItem(LLAVE, String(mejor)); } catch(e){} }
+          marcador(); sMuerte();
+          tapa('FIN DEL JUEGO', 'Puntaje final: ' + puntos + ' · Comidas: ' + comidas + ' · Nivel: ' + nivel, '↻ OTRA VEZ');
+          avisarTienda();
+        }
+        // Le pasa el resultado a la tienda que abrió el juego (ella pide el nombre y guarda el récord).
+        function avisarTienda(){
+          try {
+            if(window.parent && window.parent !== window){
+              window.parent.postMessage({ juego: JUEGO, fin: true, score: puntos, lines: comidas, level: nivel }, location.origin);
+            }
+          } catch(e){}
+        }
+
+        /* ---------- Dibujo ---------- */
+        function celda(x, y, color, brillo){
+          var p = 2, s = CELDA - p * 2;
+          cx.fillStyle = color;
+          if(brillo){ cx.shadowColor = color; cx.shadowBlur = 10; }
+          cx.fillRect(x * CELDA + p, y * CELDA + p, s, s);
+          cx.shadowBlur = 0;
+        }
+        function dibujar(){
+          cx.fillStyle = '#05050f'; cx.fillRect(0, 0, cv.width, cv.height);
+          cx.strokeStyle = 'rgba(58,58,110,.35)'; cx.lineWidth = 1;
+          for(var i = 1; i < CELDAS; i++){
+            cx.beginPath(); cx.moveTo(i * CELDA + .5, 0); cx.lineTo(i * CELDA + .5, cv.height); cx.stroke();
+            cx.beginPath(); cx.moveTo(0, i * CELDA + .5); cx.lineTo(cv.width, i * CELDA + .5); cx.stroke();
+          }
+          if(fruta) celda(fruta.x, fruta.y, '#ff2e88', true);
+          for(var k = cuerpo.length - 1; k >= 0; k--){
+            celda(cuerpo[k].x, cuerpo[k].y, k === 0 ? '#39ff6a' : '#00e5ff', k === 0);
+          }
+        }
+        function marcador(){
+          el.score.textContent = puntos; el.best.textContent = mejor;
+          el.food.textContent = comidas; el.level.textContent = nivel;
+        }
+        function tapa(t, m, b){
+          el.ovTitle.textContent = t; el.ovMsg.textContent = m;
+          el.ovBtn.textContent = b || '▶ JUGAR'; el.overlay.classList.add('show');
+        }
+        function quitarTapa(){ el.overlay.classList.remove('show'); }
+
+        /* ---------- Bucle ---------- */
+        var anterior = 0;
+        function latir(t){
+          requestAnimationFrame(latir);
+          if(estado !== 'jugando'){ anterior = t; return; }
+          if(!anterior) anterior = t;
+          acum += t - anterior; anterior = t;
+          while(acum >= ritmo() && estado === 'jugando'){ acum -= ritmo(); paso(); }
+        }
+        requestAnimationFrame(latir);
+
+        /* ---------- Mandos ---------- */
+        function girar(x, y){
+          if(estado !== 'jugando') return;
+          if(dir.x === -x && dir.y === -y) return;   // no se puede regresar sobre sí misma
+          sig = { x:x, y:y };
+        }
+        function jugar(){
+          if(estado === 'jugando') return;
+          if(estado === 'fin' || estado === undefined) nuevo();
+          estado = 'jugando'; anterior = 0; acum = 0; quitarTapa(); audio();
+          el.btnPause.textContent = '❚❚ PAUSA';
+        }
+        function pausa(){
+          if(estado === 'jugando'){ estado = 'pausa'; el.btnPause.textContent = '▶ SEGUIR'; tapa('EN PAUSA', 'Tómate tu tiempo.', '▶ SEGUIR'); }
+          else if(estado === 'pausa'){ estado = 'jugando'; anterior = 0; el.btnPause.textContent = '❚❚ PAUSA'; quitarTapa(); }
+        }
+        function reiniciar(){ estado = 'fin'; nuevo(); jugar(); }
+
+        document.addEventListener('keydown', function(e){
+          var k = e.key;
+          if(k === 'ArrowLeft'  || k === 'a' || k === 'A'){ girar(-1,0); e.preventDefault(); }
+          else if(k === 'ArrowRight' || k === 'd' || k === 'D'){ girar(1,0); e.preventDefault(); }
+          else if(k === 'ArrowUp'    || k === 'w' || k === 'W'){ girar(0,-1); e.preventDefault(); }
+          else if(k === 'ArrowDown'  || k === 's' || k === 'S'){ girar(0,1); e.preventDefault(); }
+          else if(k === 'p' || k === 'P'){ pausa(); }
+          else if(k === 'Enter' || k === ' '){ if(estado !== 'jugando'){ jugar(); e.preventDefault(); } }
+        });
+
+        el.ovBtn.addEventListener('click', jugar);
+        el.btnPause.addEventListener('click', pausa);
+        el.btnRestart.addEventListener('click', reiniciar);
+        el.btnSound.addEventListener('click', function(){
+          soundOn = !soundOn; el.btnSound.textContent = '♪ SONIDO: ' + (soundOn ? 'SÍ' : 'NO');
+        });
+        [['tUp',0,-1],['tDown',0,1],['tLeft',-1,0],['tRight',1,0]].forEach(function(b){
+          var n = document.getElementById(b[0]); if(!n) return;
+          n.addEventListener('click', function(){ if(estado !== 'jugando') jugar(); else girar(b[1], b[2]); });
+        });
+
+        // deslizar el dedo sobre el tablero
+        var tx = 0, ty = 0;
+        cv.addEventListener('touchstart', function(e){
+          var t = e.changedTouches[0]; tx = t.clientX; ty = t.clientY;
+          if(estado !== 'jugando') jugar();
+        }, { passive:true });
+        cv.addEventListener('touchend', function(e){
+          var t = e.changedTouches[0], dx = t.clientX - tx, dy = t.clientY - ty;
+          if(Math.abs(dx) < 18 && Math.abs(dy) < 18) return;
+          if(Math.abs(dx) > Math.abs(dy)) girar(dx > 0 ? 1 : -1, 0); else girar(0, dy > 0 ? 1 : -1);
+        }, { passive:true });
+
+        if(window.Arcade) Arcade.encajar(cv);
+        nuevo();
+        tapa('¿LISTO?', 'Come todo lo que puedas y no te muerdas la cola ni choques con la pared.', '▶ JUGAR');
+      })();
+    </script>
+  </body>
+</html>

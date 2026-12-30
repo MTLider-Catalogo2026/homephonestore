@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <meta name="robots" content="noindex,nofollow" />
+    <title>Saltos</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="arcade.css" />
+    <script src="arcade.js"></script>
+    <style>
+      .cabinet{ max-width:600px; }
+      @media (min-width:761px) and (min-height:781px){ canvas.board{ width:min(52vw,340px); height:auto; aspect-ratio:17/24; } }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1><span class="t1">SAL</span><span class="t2">TOS</span></h1>
+      <div class="subtitle">★ Arcade clásico ★</div>
+    </header>
+
+    <div class="cabinet">
+      <div class="board-wrap">
+        <canvas id="board" class="board" width="340" height="480" aria-label="Tablero del juego"></canvas>
+        <div class="overlay show" id="overlay">
+          <div class="big" id="ovTitle">¿LISTO?</div>
+          <div class="msg" id="ovMsg">Sube brincando de plataforma en plataforma. Brinca solo: tú nada más lo mueves de lado.</div>
+          <button class="primary" id="ovBtn">▶ JUGAR</button>
+          <div class="msg blink" style="font-size:17px; color:var(--dim);">o pulsa ENTER</div>
+        </div>
+      </div>
+      <div class="side">
+        <div class="box"><h2>ALTURA</h2><div class="stat" id="score">0</div></div>
+        <div class="box opcional"><h2>RÉCORD</h2><div class="stat" id="best">0</div></div>
+        <div class="box"><h2>BRINCOS</h2><div class="stat" id="hits">0</div></div>
+        <div class="box"><h2>PISO</h2><div class="stat" id="level">1</div></div>
+        <div class="actions">
+          <button id="btnPause" type="button">❚❚ PAUSA</button>
+          <button id="btnSound" type="button">♪ SONIDO: SÍ</button>
+          <button id="btnRestart" type="button">↻ REINICIAR</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="touch" aria-label="Controles táctiles">
+      <div class="row">
+        <button id="tLeft" type="button"><span class="arr">◀</span>IZQUIERDA</button>
+        <button id="tRight" type="button"><span class="arr">▶</span>DERECHA</button>
+      </div>
+    </div>
+
+    <p class="help">
+      <b>←</b> <b>→</b> moverte de lado &nbsp;·&nbsp; <b>P</b> pausa &nbsp;·&nbsp;
+      En el celular arrastra el dedo por el tablero. El brinco es automático.
+    </p>
+
+    <script>
+      (function(){
+        'use strict';
+        var JUEGO = 'saltos';
+        var cv = document.getElementById('board'), cx = cv.getContext('2d');
+        var A = cv.width, AL = cv.height;
+        var el = {
+          score: document.getElementById('score'), best: document.getElementById('best'),
+          hits: document.getElementById('hits'), level: document.getElementById('level'),
+          overlay: document.getElementById('overlay'), ovTitle: document.getElementById('ovTitle'),
+          ovMsg: document.getElementById('ovMsg'), ovBtn: document.getElementById('ovBtn'),
+          btnPause: document.getElementById('btnPause'), btnSound: document.getElementById('btnSound'),
+          btnRestart: document.getElementById('btnRestart')
+        };
+
+        /* ---------- Sonido ---------- */
+        var actx = null, soundOn = true;
+        function audio(){
+          if(!actx){ var AC = window.AudioContext || window.webkitAudioContext; if(AC) actx = new AC(); }
+          if(actx && actx.state === 'suspended') actx.resume();
+          return actx;
+        }
+        function beep(f, d, t, v, w){
+          if(!soundOn) return;
+          var ac = audio(); if(!ac) return;
+          var h = ac.currentTime + (w || 0);
+          var o = ac.createOscillator(), g = ac.createGain();
+          o.type = t || 'square'; o.frequency.setValueAtTime(f, h);
+          g.gain.setValueAtTime(v || .05, h);
+          g.gain.exponentialRampToValueAtTime(.0001, h + d);
+          o.connect(g); g.connect(ac.destination); o.start(h); o.stop(h + d + .02);
+        }
+        function sBrinco(){ beep(440, .06, 'square', .04); beep(660, .05, 'square', .03, .05); }
+        function sResorte(){ [523,784,1047].forEach(function(f,i){ beep(f,.08,'square',.05,i*.05); }); }
+        function sRompe(){ beep(170, .1, 'sawtooth', .05); }
+        function sPiso(){ [440,554,659,880].forEach(function(f,i){ beep(f,.1,'square',.05,i*.07); }); }
+        function sCae(){ [392,330,262,196,131].forEach(function(f,i){ beep(f,.16,'triangle',.07,i*.13); }); }
+
+        /* ---------- Estado ---------- */
+        var LLAVE = 'arcade_mejor_saltos';
+        var yo, pisos, altura, brincos, piso, mejor, estado, camara, FUERZA = 11.4, GRAVEDAD = .42;
+        try { mejor = parseInt(localStorage.getItem(LLAVE), 10) || 0; } catch(e){ mejor = 0; }
+
+        // tipos de plataforma: 0 fija · 1 que se mueve · 2 que se rompe · 3 con resorte
+        function nuevoPiso(y, forzarFija){
+          var t = 0, r = Math.random(), dureza = Math.min(.5, altura / 9000);
+          var anterior = pisos && pisos.length ? pisos[pisos.length - 1].t : 0;
+          if(!forzarFija && anterior !== 2){
+            if(r < .1 + dureza * .5) t = 2;
+            else if(r < .26 + dureza) t = 1;
+            else if(r < .32) t = 3;
+          }
+          var an = 62;
+          // no se aleja demasiado de la anterior, para que siempre se pueda alcanzar
+          var ultimo = pisos && pisos.length ? pisos[pisos.length - 1] : null;
+          var ref = ultimo ? (ultimo.an >= A ? A / 2 - an / 2 : ultimo.x) : A / 2 - an / 2;
+          var x = ref + (Math.random() - .5) * 230;
+          x = Math.max(10, Math.min(A - an - 10, x));
+          return { x: x, y: y, an: an, al: 11, t: t,
+                   vx: t === 1 ? (Math.random() < .5 ? -1 : 1) * (.9 + Math.random() * .9) : 0, usada: false };
+        }
+        function nuevo(){
+          altura = 0; brincos = 0; piso = 1; camara = 0;
+          pisos = [];
+          // piso de arranque de lado a lado: nadie se cae antes de empezar a subir
+          pisos.push({ x: 0, y: AL - 36, an: A, al: 11, t: 0, vx: 0, usada: false });
+          for(var y = AL - 104; y > -40; y -= 44 + Math.random() * 24) pisos.push(nuevoPiso(y, y > AL - 190));
+          yo = { x: A / 2, y: AL - 60, an: 22, al: 24, vx: 0, vy: -FUERZA };
+          marcador(); dibujar();
+        }
+
+        function paso(){
+          // mover de lado
+          if(izq) yo.vx -= 1.1;
+          if(der) yo.vx += 1.1;
+          yo.vx *= .84;
+          yo.x += yo.vx;
+          if(yo.x < -yo.an / 2) yo.x = A + yo.an / 2;          // sale por un lado y entra por el otro
+          if(yo.x > A + yo.an / 2) yo.x = -yo.an / 2;
+
+          yo.vy += GRAVEDAD;
+          yo.y += yo.vy;
+
+          // plataformas que se mueven
+          for(var i = 0; i < pisos.length; i++){
+            var p = pisos[i];
+            if(p.t === 1){
+              p.x += p.vx;
+              if(p.x < 6 || p.x + p.an > A - 6) p.vx = -p.vx;
+            }
+          }
+
+          // caer sobre una plataforma
+          if(yo.vy > 0){
+            for(var k = 0; k < pisos.length; k++){
+              var q = pisos[k];
+              if(q.rota) continue;
+              var pies = yo.y + yo.al / 2;
+              if(pies >= q.y && pies <= q.y + q.al + yo.vy
+                 && yo.x + yo.an / 2 > q.x + 3 && yo.x - yo.an / 2 < q.x + q.an - 3){
+                if(q.t === 2){ q.rota = true; sRompe(); break; }
+                yo.y = q.y - yo.al / 2;
+                yo.vy = q.t === 3 ? -FUERZA * 1.52 : -FUERZA;
+                brincos++; if(q.t === 3) sResorte(); else sBrinco();
+                marcador();
+                break;
+              }
+            }
+          }
+
+          // la cámara sube con el jugador
+          if(yo.y < AL * .55){
+            var sube = AL * .55 - yo.y;
+            yo.y += sube; camara += sube; altura += sube;
+            for(var m = 0; m < pisos.length; m++) pisos[m].y += sube;
+            var nuevoNivel = 1 + Math.floor(altura / 2400);
+            if(nuevoNivel !== piso && nuevoNivel <= 99){ piso = nuevoNivel; sPiso(); }
+            marcador();
+          }
+
+          // reponer plataformas
+          for(var n = pisos.length - 1; n >= 0; n--) if(pisos[n].y > AL + 30) pisos.splice(n, 1);
+          var masAlta = AL;
+          for(var o = 0; o < pisos.length; o++) masAlta = Math.min(masAlta, pisos[o].y);
+          while(masAlta > -40){
+            masAlta -= 44 + Math.random() * 24;
+            pisos.push(nuevoPiso(masAlta));
+          }
+
+          if(yo.y - yo.al / 2 > AL) return caer();
+          dibujar();
+        }
+        function caer(){
+          estado = 'fin';
+          var p = Math.round(altura);
+          if(p > mejor){ mejor = p; try { localStorage.setItem(LLAVE, String(mejor)); } catch(e){} }
+          marcador(); sCae();
+          tapa('TE CAÍSTE', 'Altura: ' + p + ' · Brincos: ' + brincos + ' · Piso: ' + piso, '↻ OTRA VEZ');
+          avisarTienda();
+        }
+        // Le pasa el resultado a la tienda que abrió el juego (ella pide el nombre y guarda el récord).
+        function avisarTienda(){
+          try {
+            if(window.parent && window.parent !== window){
+              window.parent.postMessage({ juego: JUEGO, fin: true, score: Math.round(altura), lines: brincos, level: piso }, location.origin);
+            }
+          } catch(e){}
+        }
+
+        /* ---------- Dibujo ---------- */
+        var COLOR = { 0:'#00e5ff', 1:'#ffd23f', 2:'#ff2e88', 3:'#39ff6a' };
+        function dibujar(){
+          cx.fillStyle = '#05050f'; cx.fillRect(0, 0, A, AL);
+          cx.fillStyle = 'rgba(155,107,255,.4)';
+          for(var e = 0; e < 30; e++){
+            var ey = ((e * 71) + camara * .3) % AL;
+            cx.fillRect((e * 97) % A, ey, 2, 2);
+          }
+          for(var i = 0; i < pisos.length; i++){
+            var p = pisos[i]; if(p.rota) continue;
+            var c = COLOR[p.t] || '#00e5ff';
+            cx.fillStyle = c; cx.shadowColor = c; cx.shadowBlur = 8;
+            cx.fillRect(p.x, p.y, p.an, p.al);
+            cx.shadowBlur = 0;
+            cx.fillStyle = 'rgba(255,255,255,.25)'; cx.fillRect(p.x, p.y, p.an, 3);
+            if(p.t === 3){
+              cx.fillStyle = '#39ff6a';
+              cx.fillRect(p.x + p.an / 2 - 7, p.y - 7, 14, 6);
+            }
+          }
+          // el brincador
+          var estirado = yo.vy < 0 ? 3 : 0;
+          cx.fillStyle = '#ffd23f'; cx.shadowColor = '#ffd23f'; cx.shadowBlur = 12;
+          cx.fillRect(yo.x - yo.an / 2, yo.y - yo.al / 2 - estirado, yo.an, yo.al + estirado);
+          cx.shadowBlur = 0;
+          cx.fillStyle = '#05050f';
+          cx.fillRect(yo.x - 6, yo.y - 6, 4, 5);
+          cx.fillRect(yo.x + 2, yo.y - 6, 4, 5);
+          cx.fillRect(yo.x - 4, yo.y + 3, 8, 2);
+        }
+        function marcador(){
+          el.score.textContent = Math.round(altura); el.best.textContent = mejor;
+          el.hits.textContent = brincos; el.level.textContent = piso;
+        }
+        function tapa(t, m, b){
+          el.ovTitle.textContent = t; el.ovMsg.textContent = m;
+          el.ovBtn.textContent = b || '▶ JUGAR'; el.overlay.classList.add('show');
+        }
+        function quitarTapa(){ el.overlay.classList.remove('show'); }
+
+        /* ---------- Bucle ---------- */
+        var anterior = 0, sobra = 0, PASO = 1000 / 60;
+        function latir(t){
+          requestAnimationFrame(latir);
+          if(estado !== 'jugando'){ anterior = t; return; }
+          if(!anterior) anterior = t;
+          sobra += Math.min(100, t - anterior); anterior = t;
+          while(sobra >= PASO && estado === 'jugando'){ sobra -= PASO; paso(); }
+        }
+        requestAnimationFrame(latir);
+
+        /* ---------- Mandos ---------- */
+        var izq = false, der = false;
+        function jugar(){
+          if(estado === 'jugando') return;
+          if(estado === 'fin' || estado === undefined) nuevo();
+          estado = 'jugando'; anterior = 0; sobra = 0; quitarTapa(); audio();
+          el.btnPause.textContent = '❚❚ PAUSA';
+        }
+        function pausa(){
+          if(estado === 'jugando'){ estado = 'pausa'; el.btnPause.textContent = '▶ SEGUIR'; tapa('EN PAUSA', 'Tómate tu tiempo.', '▶ SEGUIR'); }
+          else if(estado === 'pausa'){ estado = 'jugando'; anterior = 0; el.btnPause.textContent = '❚❚ PAUSA'; quitarTapa(); }
+        }
+        function reiniciar(){ estado = 'fin'; nuevo(); jugar(); }
+
+        document.addEventListener('keydown', function(e){
+          var k = e.key;
+          if(k === 'ArrowLeft'  || k === 'a' || k === 'A'){ izq = true; e.preventDefault(); }
+          else if(k === 'ArrowRight' || k === 'd' || k === 'D'){ der = true; e.preventDefault(); }
+          else if(k === 'p' || k === 'P'){ pausa(); }
+          else if(k === 'Enter' || k === ' '){ if(estado !== 'jugando'){ jugar(); e.preventDefault(); } }
+        });
+        document.addEventListener('keyup', function(e){
+          var k = e.key;
+          if(k === 'ArrowLeft'  || k === 'a' || k === 'A') izq = false;
+          if(k === 'ArrowRight' || k === 'd' || k === 'D') der = false;
+        });
+
+        el.ovBtn.addEventListener('click', jugar);
+        el.btnPause.addEventListener('click', pausa);
+        el.btnRestart.addEventListener('click', reiniciar);
+        el.btnSound.addEventListener('click', function(){
+          soundOn = !soundOn; el.btnSound.textContent = '♪ SONIDO: ' + (soundOn ? 'SÍ' : 'NO');
+        });
+        function sostener(id, abajoFn){
+          var n = document.getElementById(id); if(!n) return;
+          n.addEventListener('pointerdown', function(e){
+            e.preventDefault();
+            if(estado !== 'jugando'){ jugar(); return; }
+            abajoFn(true);
+          });
+          ['pointerup','pointerleave','pointercancel'].forEach(function(ev){
+            n.addEventListener(ev, function(){ abajoFn(false); });
+          });
+        }
+        sostener('tLeft',  function(v){ izq = v; });
+        sostener('tRight', function(v){ der = v; });
+
+        // arrastrar el dedo sobre el tablero lo lleva de lado
+        var siguiendo = false;
+        function seguir(clientX){
+          var r = cv.getBoundingClientRect();
+          var x = (clientX - r.left) * (A / r.width);
+          yo.vx += Math.max(-2.4, Math.min(2.4, (x - yo.x) * .16));
+        }
+        cv.addEventListener('pointerdown', function(e){
+          if(estado !== 'jugando'){ jugar(); return; }
+          siguiendo = true; seguir(e.clientX);
+        });
+        cv.addEventListener('pointermove', function(e){
+          if(!siguiendo || estado !== 'jugando') return;
+          seguir(e.clientX); e.preventDefault();
+        });
+        ['pointerup','pointercancel','pointerleave'].forEach(function(ev){
+          cv.addEventListener(ev, function(){ siguiendo = false; });
+        });
+        cv.style.touchAction = 'none';
+
+        if(window.Arcade) Arcade.encajar(cv);
+        nuevo();
+        tapa('¿LISTO?', 'Sube brincando de plataforma en plataforma. Brinca solo: tú nada más lo mueves de lado.', '▶ JUGAR');
+      })();
+    </script>
+  </body>
+</html>

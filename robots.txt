@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+Disallow: /catalogo/
+Sitemap: https://homephonestore.com/sitemap.xml

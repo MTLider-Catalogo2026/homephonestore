@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <meta name="robots" content="noindex,nofollow" />
+    <title>Memorama</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="arcade.css" />
+    <style>
+      .cabinet{ max-width:620px; }
+      /* el tablero son cartas, no un lienzo */
+      /* el reparto de columnas lo decide el JS, según el hueco que haya */
+      .mesa{ display:grid; gap:8px; margin:0 auto; align-content:center; justify-content:center; }
+      .board-wrap{ background:#05050f; border:3px solid #000; box-shadow:inset 0 0 0 2px #2a2a55; padding:9px;
+        display:flex; align-items:center; justify-content:center; }
+      @media (max-width:760px), (max-height:780px){ .board-wrap{ padding:6px; border-width:2px; } .mesa{ gap:6px; } }
+      .carta{ position:relative; aspect-ratio:1/1; border:0; padding:0; background:transparent; cursor:pointer; perspective:600px; min-height:0; }
+      .cara{ position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+        border:2px solid var(--panel-edge); background:var(--panel); backface-visibility:hidden;
+        transition:transform .28s ease; overflow:hidden; }
+      .atras{ transform:rotateY(0deg); background:linear-gradient(135deg,#241a4d,#160f30); }
+      .atras span{ font-family:"Press Start 2P",monospace; font-size:13px; color:#9b6bff; text-shadow:0 0 10px rgba(155,107,255,.8); }
+      .frente{ transform:rotateY(180deg); background:#fff; flex-direction:column; gap:0; }
+      .frente img{ width:100%; height:100%; object-fit:contain; background:#fff; }
+      .frente b{ position:absolute; left:0; right:0; bottom:0; font-family:Archivo,system-ui,sans-serif; font-size:9px; font-weight:700;
+        color:#fff; background:rgba(8,2,22,.86); padding:3px 4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .carta.abierta .atras{ transform:rotateY(-180deg); }
+      .carta.abierta .frente{ transform:rotateY(0deg); }
+      .carta.hecha .frente{ border-color:var(--green); box-shadow:0 0 14px rgba(57,255,106,.55); }
+      .carta.hecha{ cursor:zoom-in; }
+      .carta.falla .frente{ border-color:var(--red); }
+      .vacio{ display:flex; align-items:center; justify-content:center; padding:24px; text-align:center;
+        font-size:19px; color:var(--dim); line-height:1.3; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1><span class="t1">MEMO</span><span class="t2">RAMA</span></h1>
+      <div class="subtitle">★ Con los productos de la tienda ★</div>
+    </header>
+
+    <div class="cabinet">
+      <div class="board-wrap">
+        <div class="mesa" id="mesa"></div>
+        <div class="overlay show" id="overlay">
+          <div class="big" id="ovTitle">¿LISTO?</div>
+          <div class="msg" id="ovMsg">Encuentra las parejas. Son productos de la tienda: si te gusta alguno, tócalo otra vez para verlo.</div>
+          <button class="primary" id="ovBtn">▶ JUGAR</button>
+          <div class="msg blink" style="font-size:17px; color:var(--dim);">o pulsa ENTER</div>
+        </div>
+      </div>
+      <div class="side">
+        <div class="box"><h2>PUNTOS</h2><div class="stat" id="score">0</div></div>
+        <div class="box opcional"><h2>RÉCORD</h2><div class="stat" id="best">0</div></div>
+        <div class="box"><h2>PAREJAS</h2><div class="stat" id="pares">0</div></div>
+        <div class="box"><h2>INTENTOS</h2><div class="stat" id="tries">0</div></div>
+        <div class="box"><h2>RONDA</h2><div class="stat" id="level">1</div></div>
+        <div class="actions">
+          <button id="btnSound" type="button">♪ SONIDO: SÍ</button>
+          <button id="btnRestart" type="button">↻ REINICIAR</button>
+        </div>
+      </div>
+    </div>
+
+    <p class="help">
+      Toca dos cartas para buscar la pareja &nbsp;·&nbsp; Una pareja ya hecha se toca otra vez para ver ese producto en la tienda.
+    </p>
+
+    <script>
+      (function(){
+        'use strict';
+        var JUEGO = 'memorama';
+        var el = {
+          mesa: document.getElementById('mesa'), score: document.getElementById('score'),
+          best: document.getElementById('best'), pares: document.getElementById('pares'),
+          tries: document.getElementById('tries'), level: document.getElementById('level'),
+          overlay: document.getElementById('overlay'), ovTitle: document.getElementById('ovTitle'),
+          ovMsg: document.getElementById('ovMsg'), ovBtn: document.getElementById('ovBtn'),
+          btnSound: document.getElementById('btnSound'), btnRestart: document.getElementById('btnRestart')
+        };
+
+        /* ---------- Sonido ---------- */
+        var actx = null, soundOn = true;
+        function audio(){
+          if(!actx){ var AC = window.AudioContext || window.webkitAudioContext; if(AC) actx = new AC(); }
+          if(actx && actx.state === 'suspended') actx.resume();
+          return actx;
+        }
+        function beep(f, d, t, v, w){
+          if(!soundOn) return;
+          var ac = audio(); if(!ac) return;
+          var h = ac.currentTime + (w || 0);
+          var o = ac.createOscillator(), g = ac.createGain();
+          o.type = t || 'square'; o.frequency.setValueAtTime(f, h);
+          g.gain.setValueAtTime(v || .05, h);
+          g.gain.exponentialRampToValueAtTime(.0001, h + d);
+          o.connect(g); g.connect(ac.destination); o.start(h); o.stop(h + d + .02);
+        }
+        function sVolteo(){ beep(430, .05, 'square', .035); }
+        function sPareja(){ [659,880].forEach(function(f,i){ beep(f,.1,'square',.05,i*.07); }); }
+        function sFalla(){ beep(200, .12, 'sawtooth', .04); }
+        function sGana(){ [523,659,784,1047,1319].forEach(function(f,i){ beep(f,.12,'square',.05,i*.09); }); }
+
+        /* ---------- Estado ---------- */
+        var LLAVE = 'arcade_mejor_memorama';
+        var PRODUCTOS = [], cartas = [], abiertas = [], pares = 0, intentos = 0;
+        var puntos = 0, ronda = 1, mejor = 0, estado = 'esperando', bloqueado = false;
+        try { mejor = parseInt(localStorage.getItem(LLAVE), 10) || 0; } catch(e){ mejor = 0; }
+
+        // Los productos los manda la tienda que abrió el juego.
+        function pedirProductos(){
+          try {
+            if(window.parent && window.parent !== window){
+              window.parent.postMessage({ juego: JUEGO, pide: 'productos' }, location.origin);
+            }
+          } catch(e){}
+        }
+        window.addEventListener('message', function(e){
+          if(e.origin !== location.origin || !e.data || !e.data.productos) return;
+          PRODUCTOS = e.data.productos.filter(function(p){ return p && p.foto && p.sku; });
+          if(estado === 'esperando'){
+            if(PRODUCTOS.length < 3){
+              el.mesa.innerHTML = '<div class="vacio">Este juego usa las fotos de los productos de la tienda, y todavía no hay suficientes.</div>';
+              tapa('AÚN NO', 'Hacen falta al menos tres productos con foto.', '↻ REINTENTAR');
+            } else {
+              tapa('¿LISTO?', 'Encuentra las parejas. Son productos de la tienda: si te gusta alguno, tócalo otra vez para verlo.', '▶ JUGAR');
+            }
+          }
+        });
+
+        function mezclar(xs){
+          var a = xs.slice();
+          for(var i = a.length - 1; i > 0; i--){ var j = Math.floor(Math.random() * (i + 1)); var t = a[i]; a[i] = a[j]; a[j] = t; }
+          return a;
+        }
+        function cuantasParejas(){
+          var tope = ronda === 1 ? 6 : ronda === 2 ? 8 : 10;
+          return Math.max(3, Math.min(tope, PRODUCTOS.length));
+        }
+        function repartir(){
+          var n = cuantasParejas();
+          var elegidos = mezclar(PRODUCTOS).slice(0, n);
+          var mazo = mezclar(elegidos.concat(elegidos));
+          cartas = []; abiertas = []; pares = 0; intentos = 0; bloqueado = false;
+          el.mesa.innerHTML = '';
+          for(var i = 0; i < mazo.length; i++){
+            var p = mazo[i];
+            var b = document.createElement('button');
+            b.type = 'button'; b.className = 'carta'; b.dataset.i = i; b.dataset.sku = p.sku;
+            b.setAttribute('aria-label', 'Carta ' + (i + 1));
+            b.innerHTML = '<span class="cara atras"><span>?</span></span>'
+              + '<span class="cara frente"><img src="' + p.foto + '" alt="" loading="lazy"><b>' + textoPrecio(p) + '</b></span>';
+            b.addEventListener('click', function(){ tocar(this); });
+            el.mesa.appendChild(b);
+            cartas.push({ nodo: b, sku: p.sku, hecha: false });
+          }
+          acomodar();
+          marcador();
+        }
+        // Busca el reparto de columnas que deja las cartas más grandes sin salirse.
+        function acomodar(){
+          var n = cartas.length; if(!n) return;
+          var caja = document.querySelector('.board-wrap');
+          var hueco = window.getComputedStyle(caja);
+          var w = caja.clientWidth  - parseFloat(hueco.paddingLeft) - parseFloat(hueco.paddingRight);
+          var h = caja.clientHeight - parseFloat(hueco.paddingTop)  - parseFloat(hueco.paddingBottom);
+          var sep = parseFloat(window.getComputedStyle(el.mesa).gap) || 8;
+          if(w <= 0 || h <= 0) return;
+          var mejorCols = 2, mejorLado = 0;
+          for(var c = 2; c <= Math.min(6, n); c++){
+            var filas = Math.ceil(n / c);
+            var lado = Math.min((w - sep * (c - 1)) / c, (h - sep * (filas - 1)) / filas);
+            if(lado > mejorLado){ mejorLado = lado; mejorCols = c; }
+          }
+          el.mesa.style.gridTemplateColumns = 'repeat(' + mejorCols + ',1fr)';
+          el.mesa.style.width = Math.floor(mejorLado * mejorCols + sep * (mejorCols - 1)) + 'px';
+        }
+        window.addEventListener('resize', acomodar);
+        if(window.ResizeObserver) new ResizeObserver(acomodar).observe(document.querySelector('.board-wrap'));
+        function textoPrecio(p){
+          var precio = typeof p.precio === 'number'
+            ? p.precio.toLocaleString('es-MX', { style:'currency', currency:'MXN', maximumFractionDigits:0 })
+            : '';
+          return (p.nombre ? String(p.nombre).slice(0, 26) : '') + (precio ? ' · ' + precio : '');
+        }
+
+        function tocar(nodo){
+          if(estado !== 'jugando') return;
+          var i = +nodo.dataset.i, c = cartas[i];
+          if(c.hecha){ verProducto(c.sku); return; }      // ya era pareja: lleva al producto
+          if(bloqueado || nodo.classList.contains('abierta')) return;
+          nodo.classList.add('abierta'); sVolteo(); abiertas.push(i);
+          if(abiertas.length < 2) return;
+
+          intentos++; marcador();
+          var a = cartas[abiertas[0]], b = cartas[abiertas[1]];
+          if(a.sku === b.sku){
+            a.hecha = b.hecha = true; pares++;
+            a.nodo.classList.add('hecha'); b.nodo.classList.add('hecha');
+            a.nodo.setAttribute('aria-label', 'Pareja hecha, toca para ver el producto');
+            b.nodo.setAttribute('aria-label', 'Pareja hecha, toca para ver el producto');
+            puntos += Math.max(20, 120 - intentos * 4) + ronda * 10;
+            abiertas = []; sPareja(); marcador();
+            if(pares >= cartas.length / 2) setTimeout(ganar, 420);
+          } else {
+            bloqueado = true; sFalla();
+            a.nodo.classList.add('falla'); b.nodo.classList.add('falla');
+            setTimeout(function(){
+              a.nodo.classList.remove('abierta','falla');
+              b.nodo.classList.remove('abierta','falla');
+              abiertas = []; bloqueado = false;
+            }, 760);
+          }
+        }
+        function ganar(){
+          puntos += 150 + ronda * 50; sGana();
+          if(puntos > mejor){ mejor = puntos; try { localStorage.setItem(LLAVE, String(mejor)); } catch(e){} }
+          marcador();
+          if(PRODUCTOS.length > cuantasParejas() && ronda < 9){
+            ronda++; estado = 'listo';
+            tapa('¡COMPLETO!', 'Van ' + puntos + ' puntos. La siguiente ronda trae más cartas.', '▶ SEGUIR');
+          } else {
+            estado = 'fin';
+            tapa('¡COMPLETO!', 'Puntaje final: ' + puntos + ' · ' + intentos + ' intentos · Ronda ' + ronda, '↻ OTRA VEZ');
+            avisarTienda();
+          }
+        }
+        function verProducto(sku){
+          try {
+            if(window.parent && window.parent !== window){
+              window.parent.postMessage({ juego: JUEGO, verProducto: sku }, location.origin);
+            }
+          } catch(e){}
+        }
+        // Le pasa el resultado a la tienda que abrió el juego (ella pide el nombre y guarda el récord).
+        function avisarTienda(){
+          try {
+            if(window.parent && window.parent !== window){
+              window.parent.postMessage({ juego: JUEGO, fin: true, score: puntos, lines: pares, level: ronda }, location.origin);
+            }
+          } catch(e){}
+        }
+
+        function marcador(){
+          el.score.textContent = puntos; el.best.textContent = mejor;
+          el.pares.textContent = pares; el.tries.textContent = intentos; el.level.textContent = ronda;
+        }
+        function tapa(t, m, b){
+          el.ovTitle.textContent = t; el.ovMsg.textContent = m;
+          el.ovBtn.textContent = b || '▶ JUGAR'; el.overlay.classList.add('show');
+        }
+        function jugar(){
+          if(PRODUCTOS.length < 3){ pedirProductos(); return; }
+          if(estado === 'fin' || estado === 'esperando'){ puntos = 0; ronda = 1; }
+          repartir(); estado = 'jugando'; el.overlay.classList.remove('show'); audio();
+        }
+        function reiniciar(){ estado = 'fin'; puntos = 0; ronda = 1; jugar(); }
+
+        el.ovBtn.addEventListener('click', jugar);
+        el.btnRestart.addEventListener('click', reiniciar);
+        el.btnSound.addEventListener('click', function(){
+          soundOn = !soundOn; el.btnSound.textContent = '♪ SONIDO: ' + (soundOn ? 'SÍ' : 'NO');
+        });
+        document.addEventListener('keydown', function(e){
+          if((e.key === 'Enter' || e.key === ' ') && estado !== 'jugando'){ jugar(); e.preventDefault(); }
+        });
+
+        marcador();
+        pedirProductos();
+        setTimeout(function(){
+          if(!PRODUCTOS.length){
+            el.mesa.innerHTML = '<div class="vacio">Este juego toma las fotos de los productos de la tienda. Ábrelo desde la tienda para jugarlo.</div>';
+            tapa('SIN PRODUCTOS', 'Ábrelo desde la tienda para que cargue las fotos.', '↻ REINTENTAR');
+          }
+        }, 2500);
+      })();
+    </script>
+  </body>
+</html>

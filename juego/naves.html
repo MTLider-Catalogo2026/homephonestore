@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <meta name="robots" content="noindex,nofollow" />
+    <title>Defensa Neón</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="arcade.css" />
+    <script src="arcade.js"></script>
+    <style>
+      canvas.board{ aspect-ratio:3/4; }
+      .cabinet{ max-width:640px; }
+      @media (min-width:761px) and (min-height:781px){ canvas.board{ width:min(70vw,420px); height:auto; } }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1><span class="t1">DEFENSA</span> <span class="t2">NEÓN</span></h1>
+      <div class="subtitle">★ Arcade clásico ★</div>
+    </header>
+
+    <div class="cabinet">
+      <div class="board-wrap">
+        <canvas id="board" class="board" width="420" height="560" aria-label="Tablero del juego"></canvas>
+        <div class="overlay show" id="overlay">
+          <div class="big" id="ovTitle">¿LISTO?</div>
+          <div class="msg" id="ovMsg">Derriba la formación antes de que baje hasta ti. Tienes tres vidas.</div>
+          <button class="primary" id="ovBtn">▶ JUGAR</button>
+          <div class="msg blink" style="font-size:17px; color:var(--dim);">o pulsa ENTER</div>
+        </div>
+      </div>
+      <div class="side">
+        <div class="box"><h2>PUNTOS</h2><div class="stat" id="score">0</div></div>
+        <div class="box opcional"><h2>RÉCORD</h2><div class="stat" id="best">0</div></div>
+        <div class="box"><h2>VIDAS</h2><div class="stat" id="lives">3</div></div>
+        <div class="box"><h2>CAÍDAS</h2><div class="stat" id="kills">0</div></div>
+        <div class="box"><h2>OLEADA</h2><div class="stat" id="level">1</div></div>
+        <div class="actions">
+          <button id="btnPause" type="button">❚❚ PAUSA</button>
+          <button id="btnSound" type="button">♪ SONIDO: SÍ</button>
+          <button id="btnRestart" type="button">↻ REINICIAR</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="touch" aria-label="Controles táctiles">
+      <div class="row">
+        <button id="tLeft" type="button"><span class="arr">◀</span>IZQ</button>
+        <button id="tFire" type="button"><span class="arr">◉</span>DISPARAR</button>
+        <button id="tRight" type="button"><span class="arr">▶</span>DER</button>
+      </div>
+    </div>
+
+    <p class="help">
+      <b>←</b> <b>→</b> mover &nbsp;·&nbsp; <b>ESPACIO</b> disparar &nbsp;·&nbsp; <b>P</b> pausa &nbsp;·&nbsp;
+      En el celular arrastra el dedo sobre el tablero para moverte y dispara solo.
+    </p>
+
+    <script>
+      (function(){
+        'use strict';
+        var JUEGO = 'naves';
+        var cv = document.getElementById('board'), cx = cv.getContext('2d');
+        var A = cv.width, AL = cv.height;
+        var el = {
+          score: document.getElementById('score'), best: document.getElementById('best'),
+          lives: document.getElementById('lives'), kills: document.getElementById('kills'),
+          level: document.getElementById('level'), overlay: document.getElementById('overlay'),
+          ovTitle: document.getElementById('ovTitle'), ovMsg: document.getElementById('ovMsg'),
+          ovBtn: document.getElementById('ovBtn'), btnPause: document.getElementById('btnPause'),
+          btnSound: document.getElementById('btnSound'), btnRestart: document.getElementById('btnRestart')
+        };
+
+        /* ---------- Sonido ---------- */
+        var actx = null, soundOn = true;
+        function audio(){
+          if(!actx){ var AC = window.AudioContext || window.webkitAudioContext; if(AC) actx = new AC(); }
+          if(actx && actx.state === 'suspended') actx.resume();
+          return actx;
+        }
+        function beep(f, d, t, v, w){
+          if(!soundOn) return;
+          var ac = audio(); if(!ac) return;
+          var hora = ac.currentTime + (w || 0);
+          var o = ac.createOscillator(), g = ac.createGain();
+          o.type = t || 'square'; o.frequency.setValueAtTime(f, hora);
+          g.gain.setValueAtTime(v || .05, hora);
+          g.gain.exponentialRampToValueAtTime(.0001, hora + d);
+          o.connect(g); g.connect(ac.destination); o.start(hora); o.stop(hora + d + .02);
+        }
+        function sTiro(){ beep(880, .05, 'square', .035); }
+        function sCae(){ beep(170, .1, 'sawtooth', .05); }
+        function sPaso(n){ beep(90 + (n % 4) * 14, .06, 'square', .035); }
+        function sGolpe(){ [330,262,196].forEach(function(f,i){ beep(f,.14,'triangle',.06,i*.11); }); }
+        function sOleada(){ [440,554,659,880].forEach(function(f,i){ beep(f,.1,'square',.05,i*.07); }); }
+        function sFin(){ [392,330,262,196,131].forEach(function(f,i){ beep(f,.16,'triangle',.07,i*.13); }); }
+
+        /* ---------- Estado ---------- */
+        var LLAVE = 'arcade_mejor_naves';
+        var COL = 8, FIL = 4, ANCHO_N = 26, ALTO_N = 18;
+        var nave, enemigos, tiros, bombas, escudos, puntos, vidas, oleada, caidas, mejor, estado;
+        var rumbo, bajar, pasoAcum, animacion, invulnerable;
+        try { mejor = parseInt(localStorage.getItem(LLAVE), 10) || 0; } catch(e){ mejor = 0; }
+
+        function armarOleada(){
+          enemigos = [];
+          for(var f = 0; f < FIL; f++) for(var c = 0; c < COL; c++){
+            enemigos.push({ x: 40 + c * 44, y: 54 + f * 36, an: ANCHO_N, al: ALTO_N,
+                            vivo: true, fila: f, vale: (FIL - f) * 10 });
+          }
+          rumbo = 1; bajar = false; pasoAcum = 0; animacion = 0;
+          tiros = []; bombas = [];
+        }
+        function armarEscudos(){
+          escudos = [];
+          for(var i = 0; i < 3; i++){
+            escudos.push({ x: 60 + i * 130, y: AL - 120, an: 56, al: 16, vida: 6 });
+          }
+        }
+        function nuevo(){
+          puntos = 0; vidas = 3; oleada = 1; caidas = 0; invulnerable = 0;
+          nave = { x: A / 2 - 18, y: AL - 46, an: 36, al: 18, vel: 5 };
+          armarOleada(); armarEscudos(); marcador(); dibujar();
+        }
+
+        function vivos(){ return enemigos.filter(function(e){ return e.vivo; }); }
+        function ritmo(){
+          var q = vivos().length, total = COL * FIL;
+          var base = 46 - (oleada - 1) * 3;                      // cuadros entre paso y paso
+          return Math.max(5, Math.round(base * (q / total) + 5));
+        }
+
+        function paso(){
+          if(invulnerable > 0) invulnerable--;
+
+          // avance de la formación, a saltos como en los salones
+          pasoAcum++;
+          if(pasoAcum >= ritmo()){
+            pasoAcum = 0; animacion = 1 - animacion;
+            var vs = vivos(), tope = false;
+            for(var i = 0; i < vs.length; i++){
+              if((rumbo > 0 && vs[i].x + vs[i].an + 12 >= A) || (rumbo < 0 && vs[i].x - 12 <= 0)) tope = true;
+            }
+            if(tope){ rumbo = -rumbo; for(var j = 0; j < vs.length; j++) vs[j].y += 16; }
+            else { for(var k = 0; k < vs.length; k++) vs[k].x += rumbo * 12; }
+            sPaso(animacion);
+            for(var m = 0; m < vs.length; m++){
+              if(vs[m].y + vs[m].al >= nave.y) return fin();     // llegaron hasta abajo
+            }
+            // alguno suelta una bomba
+            if(vs.length && Math.random() < Math.min(.55, .16 + oleada * .05)){
+              var quien = vs[Math.floor(Math.random() * vs.length)];
+              bombas.push({ x: quien.x + quien.an / 2 - 2, y: quien.y + quien.al, an: 4, al: 11, vel: 2.6 + oleada * .25 });
+            }
+          }
+
+          // tiros nuestros
+          for(var t = tiros.length - 1; t >= 0; t--){
+            var ti = tiros[t]; ti.y -= 8.5;
+            if(ti.y + ti.al < 0){ tiros.splice(t, 1); continue; }
+            var pegó = false;
+            var vs2 = enemigos;
+            for(var e = 0; e < vs2.length; e++){
+              var en = vs2[e]; if(!en.vivo) continue;
+              if(ti.x < en.x + en.an && ti.x + ti.an > en.x && ti.y < en.y + en.al && ti.y + ti.al > en.y){
+                en.vivo = false; caidas++; puntos += en.vale; sCae(); pegó = true; marcador();
+                if(!vivos().length){ oleada = Math.min(99, oleada + 1); sOleada(); armarOleada(); armarEscudos();
+                  estado = 'listo'; tapa('OLEADA ' + oleada, 'Vienen más rápido y disparan más.', '▶ SEGUIR'); return; }
+                break;
+              }
+            }
+            if(!pegó) pegó = chocaEscudo(ti, true);
+            if(pegó) tiros.splice(t, 1);
+          }
+
+          // bombas de ellos
+          for(var b = bombas.length - 1; b >= 0; b--){
+            var bo = bombas[b]; bo.y += bo.vel;
+            if(bo.y > AL){ bombas.splice(b, 1); continue; }
+            if(chocaEscudo(bo, false)){ bombas.splice(b, 1); continue; }
+            if(invulnerable <= 0 && bo.x < nave.x + nave.an && bo.x + bo.an > nave.x
+               && bo.y < nave.y + nave.al && bo.y + bo.al > nave.y){
+              bombas.splice(b, 1); vidas--; marcador(); sGolpe(); invulnerable = 90;
+              if(vidas <= 0) return fin();
+            }
+          }
+          dibujar();
+        }
+        function chocaEscudo(o, arriba){
+          for(var i = 0; i < escudos.length; i++){
+            var s = escudos[i]; if(s.vida <= 0) continue;
+            if(o.x < s.x + s.an && o.x + o.an > s.x && o.y < s.y + s.al && o.y + o.al > s.y){
+              s.vida--; return true;
+            }
+          }
+          return false;
+        }
+        function disparar(){
+          if(estado !== 'jugando') return;
+          if(tiros.length >= 2) return;                           // dos tiros en el aire como máximo
+          tiros.push({ x: nave.x + nave.an / 2 - 2, y: nave.y - 10, an: 4, al: 11 });
+          sTiro();
+        }
+        function fin(){
+          estado = 'fin';
+          if(puntos > mejor){ mejor = puntos; try { localStorage.setItem(LLAVE, String(mejor)); } catch(e){} }
+          marcador(); sFin();
+          tapa('FIN DEL JUEGO', 'Puntaje final: ' + puntos + ' · Caídas: ' + caidas + ' · Oleada: ' + oleada, '↻ OTRA VEZ');
+          avisarTienda();
+        }
+        // Le pasa el resultado a la tienda que abrió el juego (ella pide el nombre y guarda el récord).
+        function avisarTienda(){
+          try {
+            if(window.parent && window.parent !== window){
+              window.parent.postMessage({ juego: JUEGO, fin: true, score: puntos, lines: caidas, level: oleada }, location.origin);
+            }
+          } catch(e){}
+        }
+
+        /* ---------- Dibujo ---------- */
+        var TONOS = ['#ff2e88','#9b6bff','#00e5ff','#39ff6a'];
+        function pintarEnemigo(e){
+          var c = TONOS[e.fila % TONOS.length];
+          cx.fillStyle = c; cx.shadowColor = c; cx.shadowBlur = 8;
+          var x = e.x, y = e.y, an = e.an, al = e.al;
+          cx.fillRect(x + an * .18, y, an * .64, al * .45);             // cabina
+          cx.fillRect(x, y + al * .4, an, al * .34);                    // cuerpo
+          var ala = animacion ? al * .3 : al * .12;                     // alas que aletean
+          cx.fillRect(x - 3, y + al * .4, 3, ala);
+          cx.fillRect(x + an, y + al * .4, 3, ala);
+          cx.shadowBlur = 0;
+          cx.fillStyle = '#05050f';
+          cx.fillRect(x + an * .3, y + al * .12, an * .12, al * .2);
+          cx.fillRect(x + an * .58, y + al * .12, an * .12, al * .2);
+        }
+        function dibujar(){
+          cx.fillStyle = '#05050f'; cx.fillRect(0, 0, A, AL);
+          for(var i = 0; i < enemigos.length; i++) if(enemigos[i].vivo) pintarEnemigo(enemigos[i]);
+
+          for(var s = 0; s < escudos.length; s++){
+            var es = escudos[s]; if(es.vida <= 0) continue;
+            var fuerza = es.vida / 6;
+            cx.fillStyle = 'rgba(57,255,106,' + (.25 + fuerza * .6) + ')';
+            cx.shadowColor = '#39ff6a'; cx.shadowBlur = 6 * fuerza;
+            cx.fillRect(es.x, es.y, es.an, es.al); cx.shadowBlur = 0;
+          }
+          cx.fillStyle = '#ffd23f';
+          for(var t = 0; t < tiros.length; t++) cx.fillRect(tiros[t].x, tiros[t].y, tiros[t].an, tiros[t].al);
+          cx.fillStyle = '#ff5c5c';
+          for(var b = 0; b < bombas.length; b++) cx.fillRect(bombas[b].x, bombas[b].y, bombas[b].an, bombas[b].al);
+
+          if(invulnerable <= 0 || Math.floor(invulnerable / 6) % 2 === 0){
+            cx.fillStyle = '#00e5ff'; cx.shadowColor = '#00e5ff'; cx.shadowBlur = 12;
+            cx.fillRect(nave.x, nave.y + 6, nave.an, nave.al - 6);
+            cx.fillRect(nave.x + nave.an / 2 - 3, nave.y, 6, 8);
+            cx.shadowBlur = 0;
+          }
+          cx.fillStyle = 'rgba(155,107,255,.5)'; cx.fillRect(0, AL - 3, A, 3);
+        }
+        function marcador(){
+          el.score.textContent = puntos; el.best.textContent = mejor;
+          el.lives.textContent = vidas; el.kills.textContent = caidas; el.level.textContent = oleada;
+        }
+        function tapa(t, m, b){
+          el.ovTitle.textContent = t; el.ovMsg.textContent = m;
+          el.ovBtn.textContent = b || '▶ JUGAR'; el.overlay.classList.add('show');
+        }
+        function quitarTapa(){ el.overlay.classList.remove('show'); }
+
+        /* ---------- Bucle ---------- */
+        var anterior = 0, sobra = 0, PASO = 1000 / 60;
+        function latir(t){
+          requestAnimationFrame(latir);
+          if(estado !== 'jugando'){ anterior = t; return; }
+          if(!anterior) anterior = t;
+          sobra += Math.min(100, t - anterior); anterior = t;
+          while(sobra >= PASO && estado === 'jugando'){ sobra -= PASO; mover(); paso(); }
+        }
+        requestAnimationFrame(latir);
+
+        /* ---------- Mandos ---------- */
+        var izq = false, der = false, fuego = false, enfriar = 0;
+        function mover(){
+          if(izq) nave.x -= nave.vel;
+          if(der) nave.x += nave.vel;
+          nave.x = Math.max(0, Math.min(A - nave.an, nave.x));
+          if(enfriar > 0) enfriar--;
+          if(fuego && enfriar === 0){ disparar(); enfriar = 16; }
+        }
+        function jugar(){
+          if(estado === 'jugando') return;
+          if(estado === 'fin' || estado === undefined) nuevo();
+          estado = 'jugando'; anterior = 0; sobra = 0; quitarTapa(); audio();
+          el.btnPause.textContent = '❚❚ PAUSA';
+        }
+        function pausa(){
+          if(estado === 'jugando'){ estado = 'pausa'; el.btnPause.textContent = '▶ SEGUIR'; tapa('EN PAUSA', 'Tómate tu tiempo.', '▶ SEGUIR'); }
+          else if(estado === 'pausa'){ estado = 'jugando'; anterior = 0; el.btnPause.textContent = '❚❚ PAUSA'; quitarTapa(); }
+        }
+        function reiniciar(){ estado = 'fin'; nuevo(); jugar(); }
+
+        document.addEventListener('keydown', function(e){
+          var k = e.key;
+          if(k === 'ArrowLeft'  || k === 'a' || k === 'A'){ izq = true; e.preventDefault(); }
+          else if(k === 'ArrowRight' || k === 'd' || k === 'D'){ der = true; e.preventDefault(); }
+          else if(k === ' '){
+            if(estado !== 'jugando') jugar();
+            else { if(!e.repeat && enfriar === 0){ disparar(); enfriar = 16; } fuego = true; }
+            e.preventDefault();
+          }
+          else if(k === 'p' || k === 'P'){ pausa(); }
+          else if(k === 'Enter'){ if(estado !== 'jugando'){ jugar(); e.preventDefault(); } }
+        });
+        document.addEventListener('keyup', function(e){
+          var k = e.key;
+          if(k === 'ArrowLeft'  || k === 'a' || k === 'A') izq = false;
+          if(k === 'ArrowRight' || k === 'd' || k === 'D') der = false;
+          if(k === ' ') fuego = false;
+        });
+
+        el.ovBtn.addEventListener('click', jugar);
+        el.btnPause.addEventListener('click', pausa);
+        el.btnRestart.addEventListener('click', reiniciar);
+        el.btnSound.addEventListener('click', function(){
+          soundOn = !soundOn; el.btnSound.textContent = '♪ SONIDO: ' + (soundOn ? 'SÍ' : 'NO');
+        });
+        function sostener(id, abajo){
+          var n = document.getElementById(id); if(!n) return;
+          var apretar = function(e){ e.preventDefault(); if(estado !== 'jugando'){ jugar(); return; } abajo(true); };
+          var soltarlo = function(){ abajo(false); };
+          n.addEventListener('pointerdown', apretar);
+          n.addEventListener('pointerup', soltarlo);
+          n.addEventListener('pointerleave', soltarlo);
+          n.addEventListener('pointercancel', soltarlo);
+        }
+        sostener('tLeft',  function(v){ izq = v; });
+        sostener('tRight', function(v){ der = v; });
+        sostener('tFire',  function(v){ if(v && enfriar === 0){ disparar(); enfriar = 16; } fuego = v; });
+
+        // en el celular: arrastras el dedo para moverte y la nave dispara sola
+        var siguiendo = false;
+        function seguir(clientX){
+          var r = cv.getBoundingClientRect();
+          var x = (clientX - r.left) * (A / r.width);
+          nave.x = Math.max(0, Math.min(A - nave.an, x - nave.an / 2));
+        }
+        cv.addEventListener('pointerdown', function(e){
+          if(estado !== 'jugando'){ jugar(); return; }
+          siguiendo = true; seguir(e.clientX); fuego = true;
+        });
+        cv.addEventListener('pointermove', function(e){
+          if(!siguiendo || estado !== 'jugando') return;
+          seguir(e.clientX); e.preventDefault();
+        });
+        ['pointerup','pointercancel','pointerleave'].forEach(function(ev){
+          cv.addEventListener(ev, function(){ siguiendo = false; fuego = false; });
+        });
+        cv.style.touchAction = 'none';
+
+        if(window.Arcade) Arcade.encajar(cv);
+        nuevo();
+        tapa('¿LISTO?', 'Derriba la formación antes de que baje hasta ti. Tienes tres vidas.', '▶ JUGAR');
+      })();
+    </script>
+  </body>
+</html>

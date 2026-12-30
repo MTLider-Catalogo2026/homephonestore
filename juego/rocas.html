@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <meta name="robots" content="noindex,nofollow" />
+    <title>Rocas</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="arcade.css" />
+    <script src="arcade.js"></script>
+    <style>
+      .cabinet{ max-width:700px; }
+      @media (min-width:761px) and (min-height:781px){ canvas.board{ width:min(74vw,520px); height:auto; aspect-ratio:4/3; } }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1><span class="t1">ROCAS</span></h1>
+      <div class="subtitle">★ Arcade clásico ★</div>
+    </header>
+
+    <div class="cabinet">
+      <div class="board-wrap">
+        <canvas id="board" class="board" width="560" height="420" aria-label="Tablero del juego"></canvas>
+        <div class="overlay show" id="overlay">
+          <div class="big" id="ovTitle">¿LISTO?</div>
+          <div class="msg" id="ovMsg">Parte las rocas a tiros. Las grandes se rompen en chicas, y en el espacio todo sigue de largo.</div>
+          <button class="primary" id="ovBtn">▶ JUGAR</button>
+          <div class="msg blink" style="font-size:17px; color:var(--dim);">o pulsa ENTER</div>
+        </div>
+      </div>
+      <div class="side">
+        <div class="box"><h2>PUNTOS</h2><div class="stat" id="score">0</div></div>
+        <div class="box opcional"><h2>RÉCORD</h2><div class="stat" id="best">0</div></div>
+        <div class="box"><h2>VIDAS</h2><div class="stat" id="lives">3</div></div>
+        <div class="box opcional"><h2>ROCAS</h2><div class="stat" id="hits">0</div></div>
+        <div class="box"><h2>RONDA</h2><div class="stat" id="level">1</div></div>
+        <div class="actions">
+          <button id="btnPause" type="button">❚❚ PAUSA</button>
+          <button id="btnSound" type="button">♪ SONIDO: SÍ</button>
+          <button id="btnRestart" type="button">↻ REINICIAR</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="touch" aria-label="Controles táctiles">
+      <div class="row">
+        <button id="tLeft" type="button"><span class="arr">↺</span>GIRAR</button>
+        <button id="tThrust" type="button"><span class="arr">▲</span>IMPULSO</button>
+        <button id="tRight" type="button"><span class="arr">↻</span>GIRAR</button>
+      </div>
+      <div class="row">
+        <button id="tFire" type="button"><span class="arr">◉</span>DISPARAR</button>
+      </div>
+    </div>
+
+    <p class="help">
+      <b>←</b> <b>→</b> girar &nbsp;·&nbsp; <b>↑</b> impulso &nbsp;·&nbsp; <b>ESPACIO</b> disparar &nbsp;·&nbsp;
+      <b>P</b> pausa &nbsp;·&nbsp; En el celular usa los botones de abajo.
+    </p>
+
+    <script>
+      (function(){
+        'use strict';
+        var JUEGO = 'rocas';
+        var cv = document.getElementById('board'), cx = cv.getContext('2d');
+        var A = cv.width, AL = cv.height;
+        var el = {
+          score: document.getElementById('score'), best: document.getElementById('best'),
+          lives: document.getElementById('lives'), hits: document.getElementById('hits'),
+          level: document.getElementById('level'), overlay: document.getElementById('overlay'),
+          ovTitle: document.getElementById('ovTitle'), ovMsg: document.getElementById('ovMsg'),
+          ovBtn: document.getElementById('ovBtn'), btnPause: document.getElementById('btnPause'),
+          btnSound: document.getElementById('btnSound'), btnRestart: document.getElementById('btnRestart')
+        };
+
+        /* ---------- Sonido ---------- */
+        var actx = null, soundOn = true;
+        function audio(){
+          if(!actx){ var AC = window.AudioContext || window.webkitAudioContext; if(AC) actx = new AC(); }
+          if(actx && actx.state === 'suspended') actx.resume();
+          return actx;
+        }
+        function beep(f, d, t, v, w){
+          if(!soundOn) return;
+          var ac = audio(); if(!ac) return;
+          var h = ac.currentTime + (w || 0);
+          var o = ac.createOscillator(), g = ac.createGain();
+          o.type = t || 'square'; o.frequency.setValueAtTime(f, h);
+          g.gain.setValueAtTime(v || .05, h);
+          g.gain.exponentialRampToValueAtTime(.0001, h + d);
+          o.connect(g); g.connect(ac.destination); o.start(h); o.stop(h + d + .02);
+        }
+        function sTiro(){ beep(660, .05, 'square', .03); }
+        function sParte(t){ beep(t === 3 ? 110 : t === 2 ? 160 : 230, .14, 'sawtooth', .055); }
+        function sMotor(){ beep(70, .06, 'sawtooth', .02); }
+        function sChoque(){ [330,262,196,140].forEach(function(f,i){ beep(f,.16,'triangle',.07,i*.12); }); }
+        function sRonda(){ [440,554,659,880].forEach(function(f,i){ beep(f,.1,'square',.05,i*.07); }); }
+        function sFin(){ [392,330,262,196,131].forEach(function(f,i){ beep(f,.16,'triangle',.07,i*.13); }); }
+
+        /* ---------- Estado ---------- */
+        var LLAVE = 'arcade_mejor_rocas';
+        var nave, rocas, tiros, chispas, puntos, vidas, ronda, rotas, mejor, estado, invulnerable;
+        try { mejor = parseInt(localStorage.getItem(LLAVE), 10) || 0; } catch(e){ mejor = 0; }
+
+        function formaRoca(){
+          var n = 9, p = [];
+          for(var i = 0; i < n; i++) p.push(.68 + Math.random() * .46);
+          return p;
+        }
+        function nuevaRoca(t, x, y){
+          var r = t === 3 ? 38 : t === 2 ? 22 : 12;
+          var v = (.5 + Math.random() * .7) * (t === 3 ? 1 : t === 2 ? 1.5 : 2.1) * (1 + (ronda - 1) * .07);
+          var a = Math.random() * Math.PI * 2;
+          return { x: x, y: y, r: r, t: t, vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+                   giro: (Math.random() - .5) * .04, ang: Math.random() * 6.28, forma: formaRoca() };
+        }
+        function armarRonda(){
+          rocas = []; tiros = []; chispas = [];
+          var cuantas = Math.min(11, 3 + ronda);
+          for(var i = 0; i < cuantas; i++){
+            var x, y, intentos = 0;
+            do { x = Math.random() * A; y = Math.random() * AL; intentos++; }
+            while(intentos < 30 && Math.hypot(x - A / 2, y - AL / 2) < 120);
+            rocas.push(nuevaRoca(3, x, y));
+          }
+        }
+        function centrarNave(){
+          nave = { x: A / 2, y: AL / 2, vx: 0, vy: 0, ang: -Math.PI / 2, r: 11 };
+          invulnerable = 110;
+        }
+        function nuevo(){
+          puntos = 0; vidas = 3; ronda = 1; rotas = 0;
+          centrarNave(); armarRonda(); marcador(); dibujar();
+        }
+        function envolver(o){
+          if(o.x < -o.r) o.x = A + o.r; else if(o.x > A + o.r) o.x = -o.r;
+          if(o.y < -o.r) o.y = AL + o.r; else if(o.y > AL + o.r) o.y = -o.r;
+        }
+
+        function paso(){
+          if(invulnerable > 0) invulnerable--;
+
+          // nave
+          if(gIzq) nave.ang -= .072;
+          if(gDer) nave.ang += .072;
+          if(empuje){
+            nave.vx += Math.cos(nave.ang) * .14;
+            nave.vy += Math.sin(nave.ang) * .14;
+            if(Math.random() < .3) sMotor();
+          }
+          var rapidez = Math.hypot(nave.vx, nave.vy);
+          if(rapidez > 6){ nave.vx *= 6 / rapidez; nave.vy *= 6 / rapidez; }
+          nave.vx *= .992; nave.vy *= .992;
+          nave.x += nave.vx; nave.y += nave.vy; envolver(nave);
+
+          if(enfriar > 0) enfriar--;
+          if(fuego && enfriar === 0) disparar();
+
+          for(var i = tiros.length - 1; i >= 0; i--){
+            var t = tiros[i];
+            t.x += t.vx; t.y += t.vy; t.vida--;
+            t.r = 2; envolver(t);
+            if(t.vida <= 0){ tiros.splice(i, 1); continue; }
+            for(var k = rocas.length - 1; k >= 0; k--){
+              var q = rocas[k];
+              if(Math.hypot(t.x - q.x, t.y - q.y) < q.r){
+                partir(k); tiros.splice(i, 1); break;
+              }
+            }
+          }
+
+          for(var j = 0; j < rocas.length; j++){
+            var ro = rocas[j];
+            ro.x += ro.vx; ro.y += ro.vy; ro.ang += ro.giro; envolver(ro);
+            if(invulnerable <= 0 && Math.hypot(ro.x - nave.x, ro.y - nave.y) < ro.r + nave.r * .72) return chocar();
+          }
+
+          for(var c = chispas.length - 1; c >= 0; c--){
+            var e = chispas[c]; e.x += e.vx; e.y += e.vy; e.vida--;
+            if(e.vida <= 0) chispas.splice(c, 1);
+          }
+
+          if(!rocas.length){
+            ronda = Math.min(99, ronda + 1); sRonda(); armarRonda(); centrarNave();
+            estado = 'listo'; marcador();
+            tapa('RONDA ' + ronda, 'Vienen más rocas y más rápidas.', '▶ SEGUIR');
+            return;
+          }
+          dibujar();
+        }
+        function partir(k){
+          var q = rocas[k];
+          rotas++; puntos += q.t === 3 ? 20 : q.t === 2 ? 50 : 100;
+          sParte(q.t);
+          for(var i = 0; i < 10; i++){
+            var a = Math.random() * 6.28, v = .6 + Math.random() * 2.2;
+            chispas.push({ x:q.x, y:q.y, vx:Math.cos(a)*v, vy:Math.sin(a)*v, vida: 14 + Math.random()*14 });
+          }
+          rocas.splice(k, 1);
+          if(q.t > 1){
+            rocas.push(nuevaRoca(q.t - 1, q.x, q.y));
+            rocas.push(nuevaRoca(q.t - 1, q.x, q.y));
+          }
+          marcador();
+        }
+        function chocar(){
+          vidas--; marcador(); sChoque();
+          for(var i = 0; i < 16; i++){
+            var a = Math.random() * 6.28, v = .8 + Math.random() * 2.6;
+            chispas.push({ x:nave.x, y:nave.y, vx:Math.cos(a)*v, vy:Math.sin(a)*v, vida: 18 + Math.random()*16 });
+          }
+          if(vidas <= 0) return fin();
+          estado = 'listo'; centrarNave(); dibujar();
+          tapa('TE DIERON', 'Te quedan ' + vidas + (vidas === 1 ? ' vida.' : ' vidas.'), '▶ SEGUIR');
+        }
+        function fin(){
+          estado = 'fin';
+          if(puntos > mejor){ mejor = puntos; try { localStorage.setItem(LLAVE, String(mejor)); } catch(e){} }
+          marcador(); sFin();
+          tapa('FIN DEL JUEGO', 'Puntaje final: ' + puntos + ' · Rocas: ' + rotas + ' · Ronda: ' + ronda, '↻ OTRA VEZ');
+          avisarTienda();
+        }
+        // Le pasa el resultado a la tienda que abrió el juego (ella pide el nombre y guarda el récord).
+        function avisarTienda(){
+          try {
+            if(window.parent && window.parent !== window){
+              window.parent.postMessage({ juego: JUEGO, fin: true, score: puntos, lines: rotas, level: ronda }, location.origin);
+            }
+          } catch(e){}
+        }
+
+        /* ---------- Dibujo ---------- */
+        function dibujar(){
+          cx.fillStyle = '#05050f'; cx.fillRect(0, 0, A, AL);
+          cx.fillStyle = 'rgba(155,107,255,.45)';
+          for(var e = 0; e < 34; e++) cx.fillRect((e * 131) % A, (e * 79) % AL, 2, 2);
+
+          cx.lineWidth = 2; cx.lineJoin = 'round';
+          for(var i = 0; i < rocas.length; i++){
+            var q = rocas[i];
+            cx.strokeStyle = q.t === 3 ? '#00e5ff' : q.t === 2 ? '#9b6bff' : '#ff2e88';
+            cx.shadowColor = cx.strokeStyle; cx.shadowBlur = 8;
+            cx.beginPath();
+            for(var p = 0; p < q.forma.length; p++){
+              var a = q.ang + (p / q.forma.length) * Math.PI * 2, rr = q.r * q.forma[p];
+              var px = q.x + Math.cos(a) * rr, py = q.y + Math.sin(a) * rr;
+              if(p === 0) cx.moveTo(px, py); else cx.lineTo(px, py);
+            }
+            cx.closePath(); cx.stroke(); cx.shadowBlur = 0;
+          }
+
+          cx.fillStyle = '#ffd23f';
+          for(var t = 0; t < tiros.length; t++) cx.fillRect(tiros[t].x - 2, tiros[t].y - 2, 4, 4);
+
+          for(var c = 0; c < chispas.length; c++){
+            var ch = chispas[c];
+            cx.fillStyle = 'rgba(255,220,120,' + Math.max(0, ch.vida / 30) + ')';
+            cx.fillRect(ch.x, ch.y, 2, 2);
+          }
+
+          if(invulnerable <= 0 || Math.floor(invulnerable / 6) % 2 === 0){
+            cx.strokeStyle = '#39ff6a'; cx.shadowColor = '#39ff6a'; cx.shadowBlur = 12; cx.lineWidth = 2;
+            cx.beginPath();
+            var puntas = [[14,0],[-9,-9],[-5,0],[-9,9]];
+            for(var n = 0; n < puntas.length; n++){
+              var ca = Math.cos(nave.ang), sa = Math.sin(nave.ang);
+              var x = nave.x + puntas[n][0] * ca - puntas[n][1] * sa;
+              var y = nave.y + puntas[n][0] * sa + puntas[n][1] * ca;
+              if(n === 0) cx.moveTo(x, y); else cx.lineTo(x, y);
+            }
+            cx.closePath(); cx.stroke(); cx.shadowBlur = 0;
+            if(empuje){
+              cx.strokeStyle = '#ff7a1a'; cx.beginPath();
+              var ca2 = Math.cos(nave.ang), sa2 = Math.sin(nave.ang);
+              var lx = nave.x + (-7) * ca2, ly = nave.y + (-7) * sa2;
+              var fx = nave.x + (-15 - Math.random() * 6) * ca2, fy = nave.y + (-15 - Math.random() * 6) * sa2;
+              cx.moveTo(lx, ly); cx.lineTo(fx, fy); cx.stroke();
+            }
+          }
+        }
+        function marcador(){
+          el.score.textContent = puntos; el.best.textContent = mejor;
+          el.lives.textContent = vidas; el.hits.textContent = rotas; el.level.textContent = ronda;
+        }
+        function tapa(t, m, b){
+          el.ovTitle.textContent = t; el.ovMsg.textContent = m;
+          el.ovBtn.textContent = b || '▶ JUGAR'; el.overlay.classList.add('show');
+        }
+        function quitarTapa(){ el.overlay.classList.remove('show'); }
+
+        /* ---------- Bucle ---------- */
+        var anterior = 0, sobra = 0, PASO = 1000 / 60;
+        function latir(t){
+          requestAnimationFrame(latir);
+          if(estado !== 'jugando'){ anterior = t; return; }
+          if(!anterior) anterior = t;
+          sobra += Math.min(100, t - anterior); anterior = t;
+          while(sobra >= PASO && estado === 'jugando'){ sobra -= PASO; paso(); }
+        }
+        requestAnimationFrame(latir);
+
+        /* ---------- Mandos ---------- */
+        var gIzq = false, gDer = false, empuje = false, fuego = false, enfriar = 0;
+        function disparar(){
+          if(estado !== 'jugando' || tiros.length >= 4) return;
+          tiros.push({ x: nave.x + Math.cos(nave.ang) * 14, y: nave.y + Math.sin(nave.ang) * 14,
+                       vx: Math.cos(nave.ang) * 7.4 + nave.vx * .4, vy: Math.sin(nave.ang) * 7.4 + nave.vy * .4,
+                       vida: 58, r: 2 });
+          enfriar = 12; sTiro();
+        }
+        function jugar(){
+          if(estado === 'jugando') return;
+          if(estado === 'fin' || estado === undefined) nuevo();
+          estado = 'jugando'; anterior = 0; sobra = 0; quitarTapa(); audio();
+          el.btnPause.textContent = '❚❚ PAUSA';
+        }
+        function pausa(){
+          if(estado === 'jugando'){ estado = 'pausa'; el.btnPause.textContent = '▶ SEGUIR'; tapa('EN PAUSA', 'Tómate tu tiempo.', '▶ SEGUIR'); }
+          else if(estado === 'pausa'){ estado = 'jugando'; anterior = 0; el.btnPause.textContent = '❚❚ PAUSA'; quitarTapa(); }
+        }
+        function reiniciar(){ estado = 'fin'; nuevo(); jugar(); }
+
+        document.addEventListener('keydown', function(e){
+          var k = e.key;
+          if(k === 'ArrowLeft'  || k === 'a' || k === 'A'){ gIzq = true; e.preventDefault(); }
+          else if(k === 'ArrowRight' || k === 'd' || k === 'D'){ gDer = true; e.preventDefault(); }
+          else if(k === 'ArrowUp'    || k === 'w' || k === 'W'){ empuje = true; e.preventDefault(); }
+          else if(k === ' '){ if(estado !== 'jugando') jugar(); else { if(!e.repeat && enfriar === 0) disparar(); fuego = true; } e.preventDefault(); }
+          else if(k === 'p' || k === 'P'){ pausa(); }
+          else if(k === 'Enter'){ if(estado !== 'jugando'){ jugar(); e.preventDefault(); } }
+        });
+        document.addEventListener('keyup', function(e){
+          var k = e.key;
+          if(k === 'ArrowLeft'  || k === 'a' || k === 'A') gIzq = false;
+          if(k === 'ArrowRight' || k === 'd' || k === 'D') gDer = false;
+          if(k === 'ArrowUp'    || k === 'w' || k === 'W') empuje = false;
+          if(k === ' ') fuego = false;
+        });
+
+        el.ovBtn.addEventListener('click', jugar);
+        el.btnPause.addEventListener('click', pausa);
+        el.btnRestart.addEventListener('click', reiniciar);
+        el.btnSound.addEventListener('click', function(){
+          soundOn = !soundOn; el.btnSound.textContent = '♪ SONIDO: ' + (soundOn ? 'SÍ' : 'NO');
+        });
+        function sostener(id, abajoFn, alApretar){
+          var n = document.getElementById(id); if(!n) return;
+          n.addEventListener('pointerdown', function(e){
+            e.preventDefault();
+            if(estado !== 'jugando'){ jugar(); return; }
+            abajoFn(true); if(alApretar) alApretar();
+          });
+          ['pointerup','pointerleave','pointercancel'].forEach(function(ev){
+            n.addEventListener(ev, function(){ abajoFn(false); });
+          });
+        }
+        sostener('tLeft',   function(v){ gIzq = v; });
+        sostener('tRight',  function(v){ gDer = v; });
+        sostener('tThrust', function(v){ empuje = v; });
+        sostener('tFire',   function(v){ fuego = v; }, function(){ if(enfriar === 0) disparar(); });
+
+        cv.addEventListener('pointerdown', function(){ if(estado !== 'jugando') jugar(); });
+        cv.style.touchAction = 'none';
+
+        if(window.Arcade) Arcade.encajar(cv);
+        nuevo();
+        tapa('¿LISTO?', 'Parte las rocas a tiros. Las grandes se rompen en chicas, y en el espacio todo sigue de largo.', '▶ JUGAR');
+      })();
+    </script>
+  </body>
+</html>

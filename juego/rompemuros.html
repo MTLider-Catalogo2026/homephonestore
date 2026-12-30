@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <meta name="robots" content="noindex,nofollow" />
+    <title>Rompemuros</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="arcade.css" />
+    <script src="arcade.js"></script>
+    <style>
+      canvas.board{ aspect-ratio:3/4; }
+      .cabinet{ max-width:640px; }
+      @media (min-width:761px) and (min-height:781px){ canvas.board{ width:min(70vw,420px); height:auto; } }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1><span class="t1">ROMPE</span><span class="t2">MUROS</span></h1>
+      <div class="subtitle">★ Arcade clásico ★</div>
+    </header>
+
+    <div class="cabinet">
+      <div class="board-wrap">
+        <canvas id="board" class="board" width="420" height="560" aria-label="Tablero del juego"></canvas>
+        <div class="overlay show" id="overlay">
+          <div class="big" id="ovTitle">¿LISTO?</div>
+          <div class="msg" id="ovMsg">Rebota la pelota con la barra y tira todos los ladrillos. Tienes tres vidas.</div>
+          <button class="primary" id="ovBtn">▶ JUGAR</button>
+          <div class="msg blink" style="font-size:17px; color:var(--dim);">o pulsa ENTER</div>
+        </div>
+      </div>
+      <div class="side">
+        <div class="box"><h2>PUNTOS</h2><div class="stat" id="score">0</div></div>
+        <div class="box opcional"><h2>RÉCORD</h2><div class="stat" id="best">0</div></div>
+        <div class="box"><h2>VIDAS</h2><div class="stat" id="lives">3</div></div>
+        <div class="box"><h2>MUROS</h2><div class="stat" id="bricks">0</div></div>
+        <div class="box"><h2>NIVEL</h2><div class="stat" id="level">1</div></div>
+        <div class="actions">
+          <button id="btnPause" type="button">❚❚ PAUSA</button>
+          <button id="btnSound" type="button">♪ SONIDO: SÍ</button>
+          <button id="btnRestart" type="button">↻ REINICIAR</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="touch" aria-label="Controles táctiles">
+      <div class="row">
+        <button id="tLeft" type="button"><span class="arr">◀</span>IZQUIERDA</button>
+        <button id="tRight" type="button"><span class="arr">▶</span>DERECHA</button>
+      </div>
+    </div>
+
+    <p class="help">
+      <b>←</b> <b>→</b> mover la barra &nbsp;·&nbsp; <b>P</b> pausa &nbsp;·&nbsp;
+      En el celular arrastra el dedo sobre el tablero o usa los botones.
+    </p>
+
+    <script>
+      (function(){
+        'use strict';
+        var JUEGO = 'muros';
+        var cv = document.getElementById('board'), cx = cv.getContext('2d');
+        var A = cv.width, AL = cv.height;
+        var el = {
+          score: document.getElementById('score'), best: document.getElementById('best'),
+          lives: document.getElementById('lives'), bricks: document.getElementById('bricks'),
+          level: document.getElementById('level'), overlay: document.getElementById('overlay'),
+          ovTitle: document.getElementById('ovTitle'), ovMsg: document.getElementById('ovMsg'),
+          ovBtn: document.getElementById('ovBtn'), btnPause: document.getElementById('btnPause'),
+          btnSound: document.getElementById('btnSound'), btnRestart: document.getElementById('btnRestart')
+        };
+
+        /* ---------- Sonido ---------- */
+        var actx = null, soundOn = true;
+        function audio(){
+          if(!actx){ var AC = window.AudioContext || window.webkitAudioContext; if(AC) actx = new AC(); }
+          if(actx && actx.state === 'suspended') actx.resume();
+          return actx;
+        }
+        function beep(f, d, t, v, w){
+          if(!soundOn) return;
+          var ac = audio(); if(!ac) return;
+          var hora = ac.currentTime + (w || 0);
+          var o = ac.createOscillator(), g = ac.createGain();
+          o.type = t || 'square'; o.frequency.setValueAtTime(f, hora);
+          g.gain.setValueAtTime(v || .05, hora);
+          g.gain.exponentialRampToValueAtTime(.0001, hora + d);
+          o.connect(g); g.connect(ac.destination); o.start(hora); o.stop(hora + d + .02);
+        }
+        function sBarra(){ beep(280, .05, 'square', .05); }
+        function sMuro(){ beep(520, .05, 'square', .05); }
+        function sPared(){ beep(200, .04, 'square', .035); }
+        function sVida(){ [330,262,196].forEach(function(f,i){ beep(f,.14,'triangle',.06,i*.11); }); }
+        function sNivel(){ [440,554,659,880].forEach(function(f,i){ beep(f,.1,'square',.05,i*.07); }); }
+        function sFin(){ [392,330,262,196,131].forEach(function(f,i){ beep(f,.16,'triangle',.07,i*.13); }); }
+
+        /* ---------- Estado ---------- */
+        var LLAVE = 'arcade_mejor_muros';
+        var COL = 9, FIL = 6, MARGEN = 14, SEP = 5;
+        var anchoMuro = (A - MARGEN * 2 - SEP * (COL - 1)) / COL, altoMuro = 20;
+        var TONOS = ['#ff2e88','#ff7a1a','#ffd23f','#39ff6a','#00e5ff','#9b6bff'];
+        var muros, barra, bola, puntos, vidas, nivel, rotos, mejor, estado, pegada;
+        try { mejor = parseInt(localStorage.getItem(LLAVE), 10) || 0; } catch(e){ mejor = 0; }
+
+        function armarMuros(){
+          muros = [];
+          for(var f = 0; f < FIL; f++) for(var c = 0; c < COL; c++){
+            muros.push({ x: MARGEN + c * (anchoMuro + SEP), y: 60 + f * (altoMuro + SEP),
+                         an: anchoMuro, al: altoMuro, vivo: true, color: TONOS[f % TONOS.length], vale: (FIL - f) * 10 });
+          }
+        }
+        function sacarBola(){
+          var v = 3.4 + (nivel - 1) * .35;
+          bola = { x: barra.x + barra.an / 2, y: barra.y - 9, r: 7,
+                   vx: (Math.random() < .5 ? -1 : 1) * v * .72, vy: -v };
+          pegada = true;
+        }
+        function nuevo(){
+          puntos = 0; vidas = 3; nivel = 1; rotos = 0;
+          barra = { an: 92, al: 13, x: A / 2 - 46, y: AL - 34, vel: 7 };
+          armarMuros(); sacarBola(); marcador(); dibujar();
+        }
+        function siguienteNivel(){
+          nivel++; if(nivel > 99) nivel = 99;
+          barra.an = Math.max(56, 92 - (nivel - 1) * 6);
+          armarMuros(); sacarBola(); sNivel();
+          estado = 'listo';
+          tapa('NIVEL ' + nivel, 'La barra se hace más chica y la pelota corre más.', '▶ SEGUIR');
+        }
+
+        function paso(){
+          if(pegada){ bola.x = barra.x + barra.an / 2; bola.y = barra.y - 9; dibujar(); return; }
+          bola.x += bola.vx; bola.y += bola.vy;
+
+          if(bola.x - bola.r < 0){ bola.x = bola.r; bola.vx = Math.abs(bola.vx); sPared(); }
+          if(bola.x + bola.r > A){ bola.x = A - bola.r; bola.vx = -Math.abs(bola.vx); sPared(); }
+          if(bola.y - bola.r < 0){ bola.y = bola.r; bola.vy = Math.abs(bola.vy); sPared(); }
+
+          // barra: el punto donde pega decide hacia dónde sale
+          if(bola.vy > 0 && bola.y + bola.r >= barra.y && bola.y - bola.r <= barra.y + barra.al
+             && bola.x >= barra.x - bola.r && bola.x <= barra.x + barra.an + bola.r){
+            var rapidez = Math.min(9, Math.sqrt(bola.vx * bola.vx + bola.vy * bola.vy) + .04);
+            var donde = (bola.x - (barra.x + barra.an / 2)) / (barra.an / 2);
+            donde = Math.max(-1, Math.min(1, donde));
+            var ang = donde * 1.05;                       // hasta 60 grados
+            bola.vx = rapidez * Math.sin(ang);
+            bola.vy = -Math.abs(rapidez * Math.cos(ang));
+            bola.y = barra.y - bola.r - 1;
+            sBarra();
+          }
+
+          for(var i = 0; i < muros.length; i++){
+            var m = muros[i]; if(!m.vivo) continue;
+            if(bola.x + bola.r > m.x && bola.x - bola.r < m.x + m.an
+               && bola.y + bola.r > m.y && bola.y - bola.r < m.y + m.al){
+              m.vivo = false; rotos++; puntos += m.vale; sMuro();
+              // rebota por el lado donde entró
+              var dx = Math.min(Math.abs(bola.x + bola.r - m.x), Math.abs(m.x + m.an - (bola.x - bola.r)));
+              var dy = Math.min(Math.abs(bola.y + bola.r - m.y), Math.abs(m.y + m.al - (bola.y - bola.r)));
+              if(dx < dy) bola.vx = -bola.vx; else bola.vy = -bola.vy;
+              marcador();
+              if(!muros.some(function(z){ return z.vivo; })) siguienteNivel();
+              break;
+            }
+          }
+
+          if(bola.y - bola.r > AL){
+            vidas--; marcador();
+            if(vidas <= 0) return fin();
+            sVida(); sacarBola();
+          }
+          dibujar();
+        }
+
+        function fin(){
+          estado = 'fin';
+          if(puntos > mejor){ mejor = puntos; try { localStorage.setItem(LLAVE, String(mejor)); } catch(e){} }
+          marcador(); sFin();
+          tapa('FIN DEL JUEGO', 'Puntaje final: ' + puntos + ' · Muros: ' + rotos + ' · Nivel: ' + nivel, '↻ OTRA VEZ');
+          avisarTienda();
+        }
+        // Le pasa el resultado a la tienda que abrió el juego (ella pide el nombre y guarda el récord).
+        function avisarTienda(){
+          try {
+            if(window.parent && window.parent !== window){
+              window.parent.postMessage({ juego: JUEGO, fin: true, score: puntos, lines: rotos, level: nivel }, location.origin);
+            }
+          } catch(e){}
+        }
+
+        /* ---------- Dibujo ---------- */
+        function dibujar(){
+          cx.fillStyle = '#05050f'; cx.fillRect(0, 0, A, AL);
+          for(var i = 0; i < muros.length; i++){
+            var m = muros[i]; if(!m.vivo) continue;
+            cx.fillStyle = m.color; cx.shadowColor = m.color; cx.shadowBlur = 8;
+            cx.fillRect(m.x, m.y, m.an, m.al);
+            cx.shadowBlur = 0;
+            cx.fillStyle = 'rgba(255,255,255,.22)'; cx.fillRect(m.x, m.y, m.an, 3);
+          }
+          cx.fillStyle = '#00e5ff'; cx.shadowColor = '#00e5ff'; cx.shadowBlur = 12;
+          cx.fillRect(barra.x, barra.y, barra.an, barra.al);
+          cx.shadowBlur = 0;
+          cx.beginPath(); cx.arc(bola.x, bola.y, bola.r, 0, Math.PI * 2);
+          cx.fillStyle = '#ffd23f'; cx.shadowColor = '#ffd23f'; cx.shadowBlur = 14; cx.fill(); cx.shadowBlur = 0;
+        }
+        function marcador(){
+          el.score.textContent = puntos; el.best.textContent = mejor;
+          el.lives.textContent = vidas; el.bricks.textContent = rotos; el.level.textContent = nivel;
+        }
+        function tapa(t, m, b){
+          el.ovTitle.textContent = t; el.ovMsg.textContent = m;
+          el.ovBtn.textContent = b || '▶ JUGAR'; el.overlay.classList.add('show');
+        }
+        function quitarTapa(){ el.overlay.classList.remove('show'); }
+
+        /* ---------- Bucle ---------- */
+        var anterior = 0, sobra = 0, PASO = 1000 / 60;
+        function latir(t){
+          requestAnimationFrame(latir);
+          if(estado !== 'jugando'){ anterior = t; return; }
+          if(!anterior) anterior = t;
+          sobra += Math.min(100, t - anterior); anterior = t;
+          while(sobra >= PASO){ sobra -= PASO; mover(); paso(); }
+        }
+        requestAnimationFrame(latir);
+
+        /* ---------- Mandos ---------- */
+        var izq = false, der = false;
+        function mover(){
+          if(izq) barra.x -= barra.vel;
+          if(der) barra.x += barra.vel;
+          barra.x = Math.max(0, Math.min(A - barra.an, barra.x));
+        }
+        function soltar(){ if(pegada && estado === 'jugando') pegada = false; }
+        function jugar(){
+          if(estado === 'jugando') return;
+          if(estado === 'fin' || estado === undefined) nuevo();
+          estado = 'jugando'; anterior = 0; sobra = 0; quitarTapa(); audio();
+          el.btnPause.textContent = '❚❚ PAUSA';
+        }
+        function pausa(){
+          if(estado === 'jugando'){ estado = 'pausa'; el.btnPause.textContent = '▶ SEGUIR'; tapa('EN PAUSA', 'Tómate tu tiempo.', '▶ SEGUIR'); }
+          else if(estado === 'pausa'){ estado = 'jugando'; anterior = 0; el.btnPause.textContent = '❚❚ PAUSA'; quitarTapa(); }
+        }
+        function reiniciar(){ estado = 'fin'; nuevo(); jugar(); }
+
+        document.addEventListener('keydown', function(e){
+          var k = e.key;
+          if(k === 'ArrowLeft'  || k === 'a' || k === 'A'){ izq = true; e.preventDefault(); }
+          else if(k === 'ArrowRight' || k === 'd' || k === 'D'){ der = true; e.preventDefault(); }
+          else if(k === 'p' || k === 'P'){ pausa(); }
+          else if(k === 'Enter' || k === ' '){ if(estado !== 'jugando') jugar(); else soltar(); e.preventDefault(); }
+        });
+        document.addEventListener('keyup', function(e){
+          var k = e.key;
+          if(k === 'ArrowLeft'  || k === 'a' || k === 'A') izq = false;
+          if(k === 'ArrowRight' || k === 'd' || k === 'D') der = false;
+        });
+
+        el.ovBtn.addEventListener('click', jugar);
+        el.btnPause.addEventListener('click', pausa);
+        el.btnRestart.addEventListener('click', reiniciar);
+        el.btnSound.addEventListener('click', function(){
+          soundOn = !soundOn; el.btnSound.textContent = '♪ SONIDO: ' + (soundOn ? 'SÍ' : 'NO');
+        });
+        function sostener(id, abajo){
+          var n = document.getElementById(id); if(!n) return;
+          var apretar = function(e){ e.preventDefault(); if(estado !== 'jugando'){ jugar(); return; } abajo(true); soltar(); };
+          var soltarlo = function(){ abajo(false); };
+          n.addEventListener('pointerdown', apretar);
+          n.addEventListener('pointerup', soltarlo);
+          n.addEventListener('pointerleave', soltarlo);
+          n.addEventListener('pointercancel', soltarlo);
+        }
+        sostener('tLeft',  function(v){ izq = v; });
+        sostener('tRight', function(v){ der = v; });
+
+        // arrastrar el dedo o el mouse sobre el tablero mueve la barra
+        function seguir(clientX){
+          var r = cv.getBoundingClientRect();
+          var x = (clientX - r.left) * (A / r.width);
+          barra.x = Math.max(0, Math.min(A - barra.an, x - barra.an / 2));
+        }
+        cv.addEventListener('pointerdown', function(e){
+          if(estado !== 'jugando'){ jugar(); return; }
+          seguir(e.clientX); soltar();
+        });
+        cv.addEventListener('pointermove', function(e){
+          if(estado !== 'jugando') return;
+          if(e.pointerType === 'mouse' && e.buttons === 0) return;
+          seguir(e.clientX); e.preventDefault();
+        });
+        cv.style.touchAction = 'none';
+
+        if(window.Arcade) Arcade.encajar(cv);
+        nuevo();
+        tapa('¿LISTO?', 'Rebota la pelota con la barra y tira todos los ladrillos. Tienes tres vidas.', '▶ JUGAR');
+      })();
+    </script>
+  </body>
+</html>
